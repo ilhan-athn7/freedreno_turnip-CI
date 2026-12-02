@@ -4,11 +4,11 @@
 green='\033[0;32m'
 red='\033[0;31m'
 nocolor='\033[0m'
-deps="meson ninja patchelf unzip curl pip flex bison zip glslang glslangValidator"
+deps="meson ninja patchelf unzip curl flex bison zip glslang glslangValidator gcc g++ lld tar xz ccache pkg-config"
 workdir="$(pwd)/turnip_workdir"
 magiskdir="$workdir/turnip_module"
-ndkver="android-ndk-r29"
-ndk="$workdir/$ndkver/toolchains/llvm/prebuilt/linux-x86_64/bin"
+gccdir="android-gcc-cross"
+gccver="https://github.com/AmanoTeam/android-gcc-cross/releases/latest/download/x86_64-unknown-linux-gnu.tar.xz"
 sdkver="34"
 mesasrc="https://gitlab.freedesktop.org/mesa/mesa/-/archive/main/mesa-main.zip"
 
@@ -41,52 +41,55 @@ check_deps(){
 			then echo "Please install missing dependencies" && exit 1
 		fi
 
-	echo "Installing python Mako dependency (if missing) ..." $'\n'
-		pip install mako &> /dev/null
+	if ! python3 -c "import mako" >/dev/null 2>&1; then
+		echo "Installing python Mako dependency ..." $'\n'
+		pip install --break-system-packages mako &> /dev/null || pip3 install --break-system-packages mako &> /dev/null
+	fi
 }
 
 prepare_workdir(){
 	echo "Preparing work directory ..." $'\n'
 		mkdir -p "$workdir" && cd "$_"
 
-	echo "Downloading android-ndk from google server ..." $'\n'
-		curl https://dl.google.com/android/repository/"$ndkver"-linux.zip --output "$ndkver"-linux.zip &> /dev/null
-	echo "Extracting android-ndk ..." $'\n'
-		unzip "$ndkver"-linux.zip &> /dev/null
+	echo "Downloading Android GCC toolchain ..." $'\n'
+		curl -sSL --fail "$gccver" --output "${gccdir}.tar.xz"
+	echo "Extracting Android GCC toolchain ..." $'\n'
+		tar -xf "${gccdir}.tar.xz"
+		rm -f "${gccdir}.tar.xz"
 
 	echo "Downloading mesa source ..." $'\n'
-		curl "$mesasrc" --output mesa-main.zip &> /dev/null
+		curl -sSL --fail "$mesasrc" --output mesa-main.zip
 	echo "Extracting mesa source ..." $'\n'
 		unzip mesa-main.zip &> /dev/null
+		rm -f mesa-main.zip
 		cd mesa-main
 }
 
 
 build_lib_for_android(){
-	#Workaround for using Clang as c compiler instead of GCC
-	mkdir -p "$workdir/bin"
-	ln -sf "$ndk/clang" "$workdir/bin/cc"
-	ln -sf "$ndk/clang++" "$workdir/bin/c++"
-	export PATH="$workdir/bin:$ndk:$PATH"
-	export CC=clang
-	export CXX=clang++
-	export AR=llvm-ar
-	export RANLIB=llvm-ranlib
-	export STRIP=llvm-strip
-	export OBJDUMP=llvm-objdump
-	export OBJCOPY=llvm-objcopy
-	export LDFLAGS="-fuse-ld=lld"
+	# Mesa adds Clang/LLD-only TLS flags for Android SDK >= 29; strip them for GCC
+	sed -i "/-fno-emulated-tls/d; /-Wl,-plugin-opt=-emulated-tls=0/d" meson.build
+
+	# Resolve target Android GCC binaries without polluting host CC/CXX
+	export PINO_STATIC_RUNTIME=true
+	eval "$(
+		PATH="$workdir/$gccdir/bin:$PATH"
+		source "$workdir/$gccdir/build/autotools/aarch64-unknown-linux-android${sdkver}.sh"
+		printf 'TARGET_CC=%q\nTARGET_CXX=%q\nTARGET_AR=%q\nTARGET_STRIP=%q\n' \
+			"$(command -v "$CC")" "$(command -v "$CXX")" "$(command -v "$AR")" "$(command -v "$STRIP")"
+	)"
 
 	echo "Generating build files ..." $'\n'
+		mkdir -p "$workdir/$gccdir/pkg-config"
 		cat <<EOF >"android-aarch64.txt"
 [binaries]
-ar = '$ndk/llvm-ar'
-c = ['ccache', '$ndk/aarch64-linux-android$sdkver-clang']
-cpp = ['ccache', '$ndk/aarch64-linux-android$sdkver-clang++', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
-c_ld = '$ndk/ld.lld'
-cpp_ld = '$ndk/ld.lld'
-strip = '$ndk/aarch64-linux-android-strip'
-pkg-config = ['env', 'PKG_CONFIG_LIBDIR=$ndk/pkg-config', '/usr/bin/pkg-config']
+ar = '$TARGET_AR'
+c = ['ccache', '$TARGET_CC']
+cpp = ['ccache', '$TARGET_CXX', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-static-libstdc++', '-Wno-error=c++11-narrowing']
+c_ld = 'lld'
+cpp_ld = 'lld'
+strip = '$TARGET_STRIP'
+pkg-config = ['env', 'PKG_CONFIG_LIBDIR=$workdir/$gccdir/pkg-config', '/usr/bin/pkg-config']
 
 [host_machine]
 system = 'android'
@@ -96,20 +99,16 @@ endian = 'little'
 EOF
 
 		cat <<EOF >"native.txt"
-[build_machine]
-c = ['ccache', 'clang']
-cpp = ['ccache', 'clang++']
-ar = 'llvm-ar'
-strip = 'llvm-strip'
-c_ld = 'ld.lld'
-cpp_ld = 'ld.lld'
-system = 'linux'
-cpu_family = 'x86_64'
-cpu = 'x86_64'
-endian = 'little'
+[binaries]
+c = ['ccache', 'gcc']
+cpp = ['ccache', 'g++']
+ar = 'ar'
+strip = 'strip'
+c_ld = 'lld'
+cpp_ld = 'lld'
 EOF
 
-		meson setup build-android-aarch64 \
+		CC=gcc CXX=g++ meson setup build-android-aarch64 \
 			--cross-file "android-aarch64.txt" \
 			--native-file "native.txt" \
 			-Dbuildtype=release \
@@ -120,9 +119,8 @@ EOF
 			-Dvulkan-drivers=freedreno \
 			-Dvulkan-beta=true \
 			-Dfreedreno-kmds=kgsl \
-			-Db_lto=true \
-			-Db_lto_mode=thin \
-			-Dallow-broken-lto=true \
+			-Dc_args=-mtls-dialect=desc \
+			-Dcpp_args=-mtls-dialect=desc \
 			-Dstrip=true \
 			-Degl=disabled &> "$workdir/meson_log"
 
