@@ -111,7 +111,9 @@ EOF
 		CC=gcc CXX=g++ meson setup build-android-aarch64 \
 			--cross-file "android-aarch64.txt" \
 			--native-file "native.txt" \
-			-Dbuildtype=release \
+			-Doptimization=2 \
+			-Ddebug=false \
+			-Db_ndebug=true \
 			-Dplatforms=android \
 			-Dplatform-sdk-version="$sdkver" \
 			-Dandroid-stub=true \
