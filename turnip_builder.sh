@@ -4,11 +4,10 @@
 green='\033[0;32m'
 red='\033[0;31m'
 nocolor='\033[0m'
-deps="meson ninja patchelf unzip curl flex bison zip glslang glslangValidator gcc g++ lld tar xz ccache pkg-config"
+deps="meson ninja patchelf unzip curl flex bison zip glslang glslangValidator gcc g++ lld tar xz ccache pkg-config python3"
 workdir="$(pwd)/turnip_workdir"
 magiskdir="$workdir/turnip_module"
 gccdir="android-gcc-cross"
-gccver="https://github.com/AmanoTeam/android-gcc-cross/releases/latest/download/x86_64-unknown-linux-gnu.tar.xz"
 sdkver="34"
 mesasrc="https://gitlab.freedesktop.org/mesa/mesa/-/archive/main/mesa-main.zip"
 
@@ -37,17 +36,44 @@ check_deps(){
 				fi;
 			done
 
-		if [ "$deps_missing" == "1" ]
-			then echo "Please install missing dependencies" && exit 1
-		fi
+	if command -v python3 >/dev/null 2>&1; then
+		for pymod in mako yaml packaging; do
+			if python3 -c "import ${pymod}" >/dev/null 2>&1; then
+				echo -e "$green - python3-${pymod} found $nocolor"
+			else
+				echo -e "$red - python3 module '${pymod}' not found. Install with: sudo apt install python3-mako python3-yaml python3-packaging $nocolor"
+				deps_missing=1
+			fi
+		done
+	fi
 
-	if ! python3 -c "import mako" >/dev/null 2>&1; then
-		echo "Installing python Mako dependency ..." $'\n'
-		pip install --break-system-packages mako &> /dev/null || pip3 install --break-system-packages mako &> /dev/null
+	if [ "${deps_missing:-0}" == "1" ]
+		then echo "Please install missing dependencies" && exit 1
 	fi
 }
 
 prepare_workdir(){
+	host_arch="$(uname -m)"
+	case "$host_arch" in
+		x86_64)
+			gcc_host="x86_64-unknown-linux-gnu"
+			;;
+		aarch64|arm64)
+			# Use Bionic toolchain only for native Termux; glibc distros (incl. Cortex) need -gnu
+			if [ "$(uname -o 2>/dev/null)" = "Android" ] && ! ldd --version 2>&1 | grep -qiE 'glibc|gnu libc'; then
+				gcc_host="aarch64-unknown-linux-android"
+			else
+				gcc_host="aarch64-unknown-linux-gnu"
+			fi
+			;;
+		*)
+			echo -e "$red Unsupported host architecture: $host_arch (expected x86_64 or aarch64/arm64) $nocolor"
+			exit 1
+			;;
+	esac
+	gccver="https://github.com/AmanoTeam/android-gcc-cross/releases/latest/download/${gcc_host}.tar.xz"
+	echo -e "$green Detected host: $host_arch ($gcc_host) $nocolor" $'\n'
+
 	echo "Preparing work directory ..." $'\n'
 		mkdir -p "$workdir" && cd "$_"
 
